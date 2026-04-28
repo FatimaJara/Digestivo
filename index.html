@@ -1,0 +1,994 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<link rel="manifest" href="manifest.json">
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    
+    <title>Digestivo HFRZ</title>
+    <meta name="application-name" content="Digestivo">
+    <meta name="apple-mobile-web-app-title" content="Digestivo">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+    <meta name="theme-color" content="#047857"> <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>🩺</text></svg>">
+    <link rel="apple-touch-icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>🩺</text></svg>">
+    
+    <!-- LÍNEA NUEVA: Conecta la web con la configuración de la App Móvil -->
+    <link rel="manifest" href="manifest.json">
+    
+    <script src="https://cdn.tailwindcss.com"></script>
+    
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    
+    <script src="https://unpkg.com/react@18/umd/react.production.min.js" crossorigin></script>
+    <script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js" crossorigin></script>
+    
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+
+    <script type="module">
+      import { initializeApp } from 'https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js';
+      import { getAuth, signInAnonymously, signInWithCustomToken, onAuthStateChanged } from 'https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js';
+      import { getFirestore, collection, addDoc, onSnapshot, serverTimestamp, deleteDoc, doc } from 'https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js';
+
+      window.FirebaseModules = {
+        initializeApp, getAuth, signInAnonymously, signInWithCustomToken, onAuthStateChanged,
+        getFirestore, collection, addDoc, onSnapshot, serverTimestamp, deleteDoc, doc
+      };
+    </script>
+</head>
+<body class="bg-slate-100">
+    <div id="root"></div>
+
+    <script type="text/babel">
+        const { useState, useEffect } = React;
+
+        // --- FIREBASE INIT ---
+        const isCanvasEnv = typeof __firebase_config !== 'undefined';
+        const firebaseConfig = isCanvasEnv ? JSON.parse(__firebase_config) : {};
+        let app, auth, db;
+        if (isCanvasEnv) {
+          try {
+            app = initializeApp(firebaseConfig);
+            auth = getAuth(app);
+            db = getFirestore(app);
+          } catch (e) {
+            console.warn("Firebase no inicializado");
+          }
+        }
+        const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
+
+        const DigestivoAssistant = () => {
+          const [showSettings, setShowSettings] = useState(false);
+          const [customApiKey, setCustomApiKey] = useState(localStorage.getItem('gemini_api_key') || '');
+          
+          const [user, setUser] = useState(null);
+          const [dbInstance, setDbInstance] = useState(null);
+          const [savedHistories, setSavedHistories] = useState([]);
+          const [showHistoryModal, setShowHistoryModal] = useState(false);
+          const [toastMessage, setToastMessage] = useState('');
+
+          const [rawInput, setRawInput] = useState('');
+          const [isParsing, setIsParsing] = useState(false);
+
+          const [patient, setPatient] = useState({ nombre: '', rut: '', edad: '', fn: '', ingreso: '', diagnostico: '' });
+          const [antecedentes, setAntecedentes] = useState({ am: '', farmacos: '', aqx: '', alergias: 'Niega', habitos: 'OH (-) TBQ (-) Drogas (-)' });
+          const [evolucion, setEvolucion] = useState('');
+          const [diasHosp, setDiasHosp] = useState('');
+          const [sv, setSv] = useState({ pa: '', pam: '', fc: '', fr: '', temp: '', sat: '', amb: 'amb', eva: '0' });
+
+          // EXAMEN FÍSICO ADAPTADO A DIGESTIVO
+          const [exam, setExam] = useState({
+            textoGeneral: 'Paciente hemodinámicamente estable, afebril. Eupneico.',
+            abdomen: 'Blando, depresible, indoloro.',
+            rha: true,
+            blumberg: false,
+            murphy: false,
+            heridaStatus: 'Limpia, seca, sin signos de infección',
+            apositos: 'Limpios y secos',
+            tipoDrenaje: '',
+            drenajeCantidad: '',
+            drenajeCaracteristica: ''
+          });
+
+          // NUEVO: DATOS ESTRUCTURADOS DE EVOLUCIÓN
+          const [evoDiaria, setEvoDiaria] = useState({
+            alimentacionStatus: 'Vía Oral',
+            toleranciaOral: 'Buena',
+            diuresis: true,
+            gases: true,
+            deposiciones: false
+          });
+
+          const [isAutoSVText, setIsAutoSVText] = useState(true);
+
+          // LABORATORIOS ADAPTADOS A DIGESTIVO (Lista para múltiples días)
+          const defaultLab = {
+            fecha: '', na: '', k: '', cl: '', crea: '', bun: '', pcr: '', hb: '', ht: '', plaq: '', leuc: '', seg: '', 
+            tpSeg: '', inr: '', ttpa: '', bili: '', fa: '', ggt: '', got: '', gpt: '', lipasa: ''
+          };
+          const [labsList, setLabsList] = useState([{ ...defaultLab, fecha: new Date().toLocaleDateString('es-CL') }]);
+          const [cultivo, setCultivo] = useState('');
+          
+          // NUEVO: IMÁGENES COMO LISTA PARA MÚLTIPLES DÍAS
+          const defaultImagen = { fecha: new Date().toLocaleDateString('es-CL'), descripcion: '' };
+          const [imagenesList, setImagenesList] = useState([{ ...defaultImagen }]);
+          
+          const [epicrisis, setEpicrisis] = useState('');
+          const [presentacion, setPresentacion] = useState('');
+
+          const [selectedPlans, setSelectedPlans] = useState([]);
+          const [customPlan, setCustomPlan] = useState('');
+          
+          const [labInputMode, setLabInputMode] = useState(false);
+          const [labFile, setLabFile] = useState(null);
+          const [labText, setLabText] = useState('');
+          const [isLabParsing, setIsLabParsing] = useState(false);
+
+          // PLANES FRECUENTES DE DIGESTIVO
+          const PREDEFINED_PLANS = [
+            'Alta médica hoy', 'Eventual alta médica mañana', 
+            'Progresar régimen a tolerancia', 'Mantener Régimen Cero',
+            'Retiro de Sonda Nasogástrica', 'Retiro de drenaje', 
+            'Curación por enfermería', 'Exámenes de control mañana', 
+            'Pabellón hoy', 'Mantener tratamiento ATB', 'TAC de Abdomen y Pelvis'
+          ];
+
+          const togglePlan = (planItem) => setSelectedPlans(prev => prev.includes(planItem) ? prev.filter(p => p !== planItem) : [...prev, planItem]);
+
+          // Firmas actualizadas de digestivo
+          const [firmas, setFirmas] = useState(['Dr. Cornejo']);
+          const FIRMAS_DISPONIBLES = ['Dr. Cornejo', 'Dr. Sacta', 'Dra. Caroca (B)', 'Dra. Manríquez (B)', 'Int. Jara'];
+          const toggleFirma = (nombre) => setFirmas(prev => prev.includes(nombre) ? prev.filter(f => f !== nombre) : [...prev, nombre]);
+
+          const [indicaciones, setIndicaciones] = useState('');
+          const appendIndicacion = (texto) => setIndicaciones(prev => prev ? prev + '\n' + texto : texto);
+
+          const [generatedText, setGeneratedText] = useState('');
+          const [isAiLoading, setIsAiLoading] = useState(false);
+          const [isEpicrisisLoading, setIsEpicrisisLoading] = useState(false);
+          const [isPresentacionLoading, setIsPresentacionLoading] = useState(false);
+
+          // NUEVO: ESTADOS DE RECORDATORIOS (WARNINGS)
+          const [warnings, setWarnings] = useState([]);
+
+          useEffect(() => {
+            if (!window.FirebaseModules) return;
+            const { initializeApp, getAuth, signInAnonymously, getFirestore } = window.FirebaseModules;
+            try {
+              const fbConfig = typeof __firebase_config !== 'undefined' ? JSON.parse(__firebase_config) : { projectId: "digestivo-app-local", apiKey: "dummy" };
+              const currentApp = initializeApp(fbConfig);
+              const authInstance = getAuth(currentApp);
+              const firestoreDb = getFirestore(currentApp);
+              setDbInstance(firestoreDb);
+              signInAnonymously(authInstance).catch(e => console.warn("Modo local."));
+              const unsubscribe = window.FirebaseModules.onAuthStateChanged(authInstance, setUser);
+              return () => unsubscribe();
+            } catch (e) {
+              console.warn("Ejecutando offline.");
+            }
+          }, []);
+
+          useEffect(() => {
+            const localH = JSON.parse(localStorage.getItem('digestivo_history') || '[]');
+            setSavedHistories(localH);
+            if (!user || !dbInstance || !window.FirebaseModules) return;
+            try {
+                const { collection, onSnapshot } = window.FirebaseModules;
+                const historiesRef = collection(dbInstance, 'artifacts', 'digestivo-app', 'users', user.uid, 'evoluciones');
+                const unsubscribe = onSnapshot(historiesRef, (snapshot) => {
+                  const cloudHistories = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+                  const merged = [...localH, ...cloudHistories].reduce((acc, current) => {
+                    return !acc.find(item => item.id === current.id) ? acc.concat([current]) : acc;
+                  }, []);
+                  merged.sort((a, b) => b.timestamp - a.timestamp);
+                  setSavedHistories(merged);
+                }, () => console.warn("Nube no disponible."));
+                return () => unsubscribe();
+            } catch(e) { console.warn("Fallback a memoria interna."); }
+          }, [user, dbInstance]);
+
+          const showToast = (msg) => {
+            setToastMessage(msg);
+            setTimeout(() => setToastMessage(''), 3000);
+          };
+
+          const saveApiKey = (key) => {
+            const cleanKey = key.trim();
+            setCustomApiKey(cleanKey);
+            localStorage.setItem('gemini_api_key', cleanKey);
+            showToast("API Key guardada correctamente");
+            setShowSettings(false);
+          };
+
+          const saveRecord = async () => {
+            if (!patient.nombre) return showToast("Falta el nombre del paciente");
+            const newRecord = {
+              id: Date.now().toString(), nombre: patient.nombre, rut: patient.rut, fecha: new Date().toLocaleDateString('es-CL'),
+              diagnostico: patient.diagnostico, contenido: generatedText, timestamp: Date.now(),
+              appState: {
+                patient, antecedentes, evolucion, evoDiaria, diasHosp, sv, exam, labsList,
+                cultivo, imagenesList, epicrisis, selectedPlans, customPlan, firmas, indicaciones
+              }
+            };
+            const localH = JSON.parse(localStorage.getItem('digestivo_history') || '[]');
+            const newH = [newRecord, ...localH];
+            localStorage.setItem('digestivo_history', JSON.stringify(newH));
+            setSavedHistories(newH);
+
+            if (user && dbInstance && window.FirebaseModules) {
+              try {
+                const { collection, addDoc, serverTimestamp } = window.FirebaseModules;
+                const historiesRef = collection(dbInstance, 'artifacts', 'digestivo-app', 'users', user.uid, 'evoluciones');
+                await addDoc(historiesRef, { ...newRecord, createdAt: serverTimestamp() });
+                showToast("¡Guardado en Teléfono y Nube!");
+              } catch (e) { showToast("¡Guardado en memoria interna!"); }
+            } else { showToast("¡Guardado en memoria interna!"); }
+          };
+
+          const loadRecord = (record) => {
+            if (record.appState) {
+              setPatient(record.appState.patient);
+              setAntecedentes(record.appState.antecedentes);
+              setEvolucion(record.appState.evolucion);
+              
+              if (record.appState.evoDiaria) {
+                setEvoDiaria({
+                  alimentacionStatus: record.appState.evoDiaria.alimentacionStatus || (record.appState.evoDiaria.toleranciaOral === 'Régimen Cero' ? 'Régimen Cero' : 'Vía Oral'),
+                  toleranciaOral: record.appState.evoDiaria.toleranciaOral === 'Régimen Cero' ? 'Buena' : (record.appState.evoDiaria.toleranciaOral || 'Buena'),
+                  diuresis: record.appState.evoDiaria.diuresis ?? true,
+                  gases: record.appState.evoDiaria.gases ?? true,
+                  deposiciones: record.appState.evoDiaria.deposiciones ?? false
+                });
+              }
+              
+              let nextDia = record.appState.diasHosp;
+              if (nextDia) {
+                const numMatch = nextDia.match(/\d+/);
+                if (numMatch) {
+                  nextDia = nextDia.replace(numMatch[0], parseInt(numMatch[0]) + 1);
+                }
+              }
+              setDiasHosp(nextDia || '');
+
+              setSv(record.appState.sv);
+              setExam(record.appState.exam);
+              setLabsList(record.appState.labsList);
+              setCultivo(record.appState.cultivo);
+              
+              // Retrocompatibilidad con fichas guardadas anteriormente
+              if (record.appState.imagenesList) {
+                setImagenesList(record.appState.imagenesList);
+              } else if (record.appState.imagenes) {
+                setImagenesList([{ fecha: '', descripcion: record.appState.imagenes }]);
+              } else {
+                setImagenesList([{ ...defaultImagen }]);
+              }
+
+              setEpicrisis(record.appState.epicrisis);
+              setSelectedPlans(record.appState.selectedPlans);
+              setCustomPlan(record.appState.customPlan);
+              setFirmas(record.appState.firmas);
+              setIndicaciones(record.appState.indicaciones);
+              
+              setIsAutoSVText(false); 
+              setShowHistoryModal(false);
+              showToast(`¡Ficha de ${record.nombre} cargada! (Día +1 actualizado)`);
+            } else {
+              setPatient(prev => ({ ...prev, nombre: record.nombre, rut: record.rut, diagnostico: record.diagnostico }));
+              setShowHistoryModal(false);
+              showToast("Datos básicos cargados (Registro antiguo).");
+            }
+          };
+
+          const deleteRecord = async (id) => {
+            const localH = JSON.parse(localStorage.getItem('digestivo_history') || '[]');
+            const newH = localH.filter(h => h.id !== id);
+            localStorage.setItem('digestivo_history', JSON.stringify(newH));
+            setSavedHistories(newH);
+            showToast("Registro eliminado");
+
+            if (user && dbInstance && window.FirebaseModules && id.length > 15) { 
+              try {
+                const { deleteDoc, doc } = window.FirebaseModules;
+                await deleteDoc(doc(dbInstance, 'artifacts', 'digestivo-app', 'users', user.uid, 'evoluciones', id));
+              } catch (e) {}
+            }
+          };
+
+          const downloadTxt = () => {
+            const element = document.createElement("a");
+            const file = new Blob([generatedText], {type: 'text/plain'});
+            element.href = URL.createObjectURL(file);
+            element.download = `Evo_Digestivo_${patient.nombre || 'Paciente'}_${new Date().toLocaleDateString('es-CL').replace(/\//g, '-')}.txt`;
+            document.body.appendChild(element);
+            element.click();
+            document.body.removeChild(element);
+            showToast("Archivo descargado");
+          };
+
+          const copyToClipboardText = (textToCopy) => {
+            const textArea = document.createElement("textarea");
+            textArea.value = textToCopy;
+            document.body.appendChild(textArea);
+            textArea.select();
+            document.execCommand("copy");
+            document.body.removeChild(textArea);
+            showToast("¡Copiado al portapapeles!");
+          };
+
+          const autoGenerateSvDescription = (currentSv) => {
+            let hdn = "hemodinámicamente estable";
+            let tempStr = "afebril";
+            let cardioStr = "eucárdico";
+            let paStr = "normotenso";
+            if (currentSv.temp) {
+              const t = parseFloat(currentSv.temp.replace(',', '.'));
+              if (t >= 38) tempStr = "febril"; else if (t >= 37.5) tempStr = "subfebril";
+            }
+            if (currentSv.fc) {
+              const f = parseInt(currentSv.fc);
+              if (f > 100) cardioStr = "taquicárdico"; else if (f < 60) cardioStr = "bradicárdico";
+            }
+            if (currentSv.pa) {
+              const sys = parseInt(currentSv.pa.split('/')[0]);
+              if (sys >= 140) paStr = "hipertenso"; else if (sys <= 90) paStr = "hipotenso";
+            }
+            return `Paciente ${hdn}, ${tempStr}, ${cardioStr}, ${paStr}, vigil.`;
+          };
+
+          useEffect(() => {
+            if (!isAutoSVText) return;
+            setExam(prev => ({ ...prev, textoGeneral: autoGenerateSvDescription(sv) }));
+          }, [sv, isAutoSVText]);
+
+          // NUEVO: EVALUADOR DE RECORDATORIOS
+          useEffect(() => {
+            const newWarnings = [];
+            if (!patient.nombre.trim()) newWarnings.push("Falta el Nombre del paciente.");
+            if (!patient.diagnostico.trim()) newWarnings.push("Falta el Diagnóstico.");
+            if (!diasHosp.trim()) newWarnings.push("No has indicado el Día de Hospitalización.");
+            if (!evolucion.trim()) newWarnings.push("La Evolución del día está en blanco.");
+            if (!sv.pa || !sv.fc || !sv.temp) newWarnings.push("Faltan signos vitales básicos (PA, FC o T°).");
+            if (selectedPlans.length === 0 && !customPlan.trim()) newWarnings.push("No hay Plan médico definido.");
+            if (!indicaciones.trim()) newWarnings.push("Faltan las Indicaciones médicas.");
+            if (firmas.length === 0) newWarnings.push("No has seleccionado quién firma.");
+            
+            setWarnings(newWarnings);
+          }, [patient, diasHosp, evolucion, sv, selectedPlans, customPlan, indicaciones, firmas]);
+
+          const generateOutput = () => {
+            let svText = `SV PA: ${sv.pa || '--'} PAM: ${sv.pam || '--'} fc: ${sv.fc || '--'} fr: ${sv.fr || '--'} t°: ${sv.temp || '--'} SatO2: ${sv.sat || '--'}% ${sv.amb} EVA ${sv.eva || '0'}/10`;
+            
+            let alimText = '';
+            if (evoDiaria.alimentacionStatus === 'Régimen Cero' || evoDiaria.alimentacionStatus === 'NPT') {
+                alimText = `Alimentación: ${evoDiaria.alimentacionStatus}.`;
+            } else {
+                alimText = `${evoDiaria.alimentacionStatus} con tolerancia ${evoDiaria.toleranciaOral.toLowerCase()}.`;
+            }
+            const evoDiariaText = `${alimText} Diuresis ${evoDiaria.diuresis ? '(+)' : '(-)'}. Tránsito Intestinal: Gases ${evoDiaria.gases ? '(+)' : '(-)'}, Deposiciones ${evoDiaria.deposiciones ? '(+)' : '(-)'}.`;
+            
+            const abdText = `Abdomen: ${exam.abdomen}. RHA ${exam.rha ? '(+)' : '(-)'}, Blumberg ${exam.blumberg ? '(+)' : '(-)'}, Murphy ${exam.murphy ? '(+)' : '(-)'}.`;
+
+            let drenajeFormatted = exam.drenajeCantidad.trim();
+            if (drenajeFormatted && /^\d+$/.test(drenajeFormatted)) drenajeFormatted += "cc";
+            const drenajeText = (exam.tipoDrenaje || drenajeFormatted || exam.drenajeCaracteristica) 
+              ? `${exam.tipoDrenaje ? exam.tipoDrenaje + ': ' : 'Drenaje: '}${drenajeFormatted ? drenajeFormatted + ' ' : ''}${exam.drenajeCaracteristica}\n` : '';
+
+            const labTextArray = labsList.map(lab => {
+              let p1 = [];
+              if (lab.na) p1.push(`Na ${lab.na}`);
+              if (lab.k) p1.push(`K ${lab.k}`);
+              if (lab.cl) p1.push(`Cl ${lab.cl}`);
+              if (lab.crea) p1.push(`Crea ${lab.crea}`);
+              if (lab.bun) p1.push(`BUN ${lab.bun}`);
+              if (lab.pcr) p1.push(`PCR ${lab.pcr}`);
+              if (lab.hb) p1.push(`Hb ${lab.hb}`);
+              if (lab.ht) p1.push(`Ht ${lab.ht}%`);
+              if (lab.plaq) p1.push(`Plaq ${lab.plaq}`);
+              if (lab.leuc) p1.push(`Leuc ${lab.leuc}`);
+              if (lab.seg) p1.push(`seg ${lab.seg}%`);
+              if (lab.tpSeg) p1.push(`TP ${lab.tpSeg}s`);
+              if (lab.inr) p1.push(`INR ${lab.inr}`);
+              if (lab.ttpa) p1.push(`TTPA ${lab.ttpa}s`);
+
+              let p2 = [];
+              if (lab.bili) p2.push(`Bili T. ${lab.bili}`);
+              if (lab.fa) p2.push(`FA ${lab.fa}`);
+              if (lab.ggt) p2.push(`GGT ${lab.ggt}`);
+              if (lab.got) p2.push(`GOT ${lab.got}`);
+              if (lab.gpt) p2.push(`GPT ${lab.gpt}`);
+              if (lab.lipasa) p2.push(`Lipasa ${lab.lipasa}`);
+
+              if (p1.length === 0 && p2.length === 0) return `- ${lab.fecha || '--'}: Sin resultados registrados`;
+
+              let output = `- ${lab.fecha || '--'}:`;
+              if (p1.length > 0) output += ` ${p1.join(' / ')}`;
+              if (p2.length > 0) {
+                 if (p1.length > 0) output += '\n  ';
+                 else output += ' ';
+                 output += `P. Hep/Panc: ${p2.join(' / ')}`;
+              }
+              return output;
+            }).join('\n');
+
+            const imagenesTextArray = imagenesList
+              .filter(img => img.descripcion.trim() !== '')
+              .map(img => `- ${img.fecha || '--'}: ${img.descripcion}`)
+              .join('\n');
+
+            const planFinal = [...selectedPlans.map(p => `- ${p}`), ...(customPlan ? [customPlan] : [])].join('\n') || '-';
+
+            const text = `CIRUGÍA DIGESTIVA
+
+Nombre: ${patient.nombre}
+Rut: ${patient.rut}
+Edad: ${patient.edad}
+FN: ${patient.fn}
+Ingreso: ${patient.ingreso}
+
+AM: ${antecedentes.am}
+Fármacos: ${antecedentes.farmacos}
+AQX: ${antecedentes.aqx}
+Alergias: ${antecedentes.alergias}
+Hábitos: ${antecedentes.habitos}
+
+Diagnóstico:
+1. ${patient.diagnostico}
+
+Evolución:
+${evolucion || `Actualmente cursando su ${diasHosp || '_'} día de hospitalización...`}
+${evoDiariaText}
+
+Examen físico: 
+${svText}
+${exam.textoGeneral}
+${abdText}
+Herida: ${exam.heridaStatus}
+${exam.apositos ? `Apósitos: ${exam.apositos}\n` : ''}${drenajeText}
+Laboratorios:
+${labTextArray}
+${cultivo ? `Cultivo / Biopsia: ${cultivo}\n` : ''}
+Imágenes:
+${imagenesTextArray || '-'}
+
+Plan:
+${planFinal}
+
+${firmas.join(' / ')}
+
+Indicaciones:
+${indicaciones}
+
+${epicrisis ? `\nEPICRISIS\n${epicrisis}` : ''}`;
+            
+            setGeneratedText(text);
+          };
+
+          useEffect(() => { generateOutput(); }, [patient, antecedentes, evolucion, evoDiaria, diasHosp, sv, exam, labsList, cultivo, imagenesList, epicrisis, selectedPlans, customPlan, firmas, indicaciones]);
+
+          const callAPI = async (promptText, imageBase64 = null, mimeType = null) => {
+            const apiKeyToUse = customApiKey || ""; 
+            if (!apiKeyToUse && !isCanvasEnv) { setShowSettings(true); throw new Error("API Key requerida"); }
+            const modelName = (isCanvasEnv && !customApiKey) ? "gemini-2.5-flash-preview-09-2025" : "gemini-2.5-flash";
+
+            let parts = [{ text: promptText }];
+            if (imageBase64 && mimeType) {
+              parts.push({ inlineData: { mimeType: mimeType, data: imageBase64.split(',')[1] } });
+            }
+            const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent?key=${apiKeyToUse}`, {
+              method: 'POST', headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ contents: [{ parts: parts }] })
+            });
+            if (!response.ok) throw new Error("Fallo en la API.");
+            return await response.json();
+          };
+
+          const handleSmartParse = async () => {
+            if (!rawInput.trim()) return;
+            setIsParsing(true);
+            const prompt = `Eres un asistente médico experto en Cirugía Digestiva. Tu tarea es extraer la información de las siguientes notas clínicas y estructurarla EXACTAMENTE en el formato JSON proporcionado.
+            
+            REGLAS CRÍTICAS:
+            1. Las notas pueden estar en CUALQUIER ORDEN. Busca la información en todo el texto, no importa cómo esté estructurado.
+            2. NO INVENTES NI ALUCINES NINGÚN DATO. Si un dato no está presente explícitamente en el texto, DEBES dejarlo como un string vacío "".
+            3. Abreviaturas comunes: GB/Leucos = leuc, Plaq/PQT = plaq, Crea/Creat = crea, BT/Bili = bili, T/Temp = temp.
+            4. DISTINGUE PLAN DE INDICACIONES:
+               - "plan": Son las acciones o metas a seguir (ej: "Alta médica", "TAC de abdomen", "Pabellón", "Aseo Qx"). Suelen estar ANTES de las firmas de los médicos.
+               - "indicaciones": Son las prescripciones médicas directas (ej: "Reposo relativo", "Régimen papilla", "Paracetamol 1g c/8h", "Ceftriaxona 2g"). Suelen estar en forma de lista DESPUÉS de las firmas de los médicos.
+            5. LABORATORIOS MÚLTIPLES: Identifica y extrae la fecha real de los exámenes de laboratorio en la llave "fecha" dentro de "labs" (ej: "12/03", "25/01"). Si hay múltiples fechas con distintos laboratorios, agrégalos como objetos separados dentro del arreglo "labs".
+            6. IMÁGENES MÚLTIPLES: Extrae los informes de imágenes (TAC, Eco, Rx) con su fecha correspondiente en el arreglo "imagenes". Si hay más de una imagen, agrega varios objetos a la lista.
+            7. Extrae SOLO el JSON válido, sin texto adicional.
+
+            NOTAS CRUDAS: "${rawInput}"
+            FORMATO JSON:
+            {
+              "patient": {"nombre": "", "rut": "", "edad": "", "fn": "", "ingreso": "", "diagnostico": ""},
+              "antecedentes": {"am": "", "farmacos": "", "aqx": "", "alergias": "", "habitos": ""},
+              "sv": {"pa": "", "pam": "", "fc": "", "fr": "", "temp": "", "sat": "", "amb": "", "eva": ""},
+              "evoDiaria": {"alimentacionStatus": "Vía Oral", "toleranciaOral": "Buena", "diuresis": true, "gases": true, "deposiciones": false},
+              "labs": [
+                { "fecha": "", "na": "", "k": "", "cl": "", "crea": "", "bun": "", "pcr": "", "hb": "", "ht": "", "plaq": "", "leuc": "", "seg": "", "tpSeg": "", "inr": "", "ttpa": "", "bili": "", "fa": "", "ggt": "", "got": "", "gpt": "", "lipasa": "" }
+              ],
+              "cultivo": "", 
+              "imagenes": [
+                { "fecha": "", "descripcion": "" }
+              ],
+              "diasHosp": "", "plan": "", "indicaciones": "", "epicrisis": ""
+            }`;
+
+            try {
+              const result = await callAPI(prompt);
+              const aiText = result.candidates?.[0]?.content?.parts?.[0]?.text;
+              if(aiText) {
+                const cleanedText = aiText.replace(/```json/g, '').replace(/```/g, '').trim();
+                const parsedData = JSON.parse(cleanedText);
+                if (parsedData.patient) setPatient(prev => ({ ...prev, ...Object.fromEntries(Object.entries(parsedData.patient).filter(([_, v]) => v !== "")) }));
+                if (parsedData.antecedentes) setAntecedentes(prev => ({ ...prev, ...Object.fromEntries(Object.entries(parsedData.antecedentes).filter(([_, v]) => v !== "")) }));
+                if (parsedData.sv) setSv(prev => ({ ...prev, ...Object.fromEntries(Object.entries(parsedData.sv).filter(([_, v]) => v !== "")) }));
+                if (parsedData.evoDiaria) setEvoDiaria(prev => ({ ...prev, ...parsedData.evoDiaria }));
+                if (parsedData.labs && Array.isArray(parsedData.labs) && parsedData.labs.length > 0) setLabsList(parsedData.labs);
+                if (parsedData.diasHosp) setDiasHosp(parsedData.diasHosp);
+                if (parsedData.plan) setCustomPlan(parsedData.plan);
+                if (parsedData.indicaciones) setIndicaciones(parsedData.indicaciones);
+                if (parsedData.epicrisis) setEpicrisis(parsedData.epicrisis);
+                if (parsedData.cultivo !== undefined) setCultivo(parsedData.cultivo);
+                
+                if (parsedData.imagenes && Array.isArray(parsedData.imagenes) && parsedData.imagenes.length > 0) {
+                  setImagenesList(parsedData.imagenes);
+                }
+
+                setIsAutoSVText(true); setRawInput(''); showToast("Datos extraídos");
+              }
+            } catch (err) { if(err.message !== "API Key requerida") showToast(err.message || "Error al extraer datos.");
+            } finally { setIsParsing(false); }
+          };
+
+          const handleLabExtraction = async () => {
+            if (!labText.trim() && !labFile) return;
+            setIsLabParsing(true);
+            const prompt = `Eres un experto médico. Extrae de esta imagen o texto de laboratorios los siguientes valores en JSON.
+            
+            REGLAS CRÍTICAS:
+            1. Los valores pueden estar en CUALQUIER ORDEN o formato.
+            2. NO INVENTES NI ALUCINES DATOS. Si no encuentras un valor específico, déjalo vacío "".
+            3. Abreviaturas comunes: GB/Leucos = leuc, Plaq/PQT = plaq, Creat = crea, TP = tpSeg.
+            4. Extrae la FECHA REAL de los exámenes si aparece (ej: "12/03", "04-05") en la llave "fecha". Si no aparece, déjalo vacío.
+            5. Si hay múltiples fechas con distintos resultados, devuelve un ARREGLO con varios objetos. Si es un solo día, devuelve un arreglo con 1 solo objeto.
+            
+            FORMATO JSON ESPERADO:
+            [
+              { "fecha": "", "na": "", "k": "", "cl": "", "crea": "", "bun": "", "pcr": "", "hb": "", "ht": "", "plaq": "", "leuc": "", "seg": "", "tpSeg": "", "inr": "", "ttpa": "", "bili": "", "fa": "", "ggt": "", "got": "", "gpt": "", "lipasa": "" }
+            ]`;
+
+            try {
+              let base64 = null; let mime = null;
+              if (labFile) {
+                mime = labFile.type;
+                base64 = await new Promise((res, rej) => { const r = new FileReader(); r.onloadend = () => res(r.result); r.onerror = rej; r.readAsDataURL(labFile); });
+              }
+              const finalPrompt = labText ? `${prompt}\n\nTEXTO:\n"${labText}"` : prompt;
+              const result = await callAPI(finalPrompt, base64, mime);
+              const aiText = result.candidates?.[0]?.content?.parts?.[0]?.text;
+              if(aiText) {
+                const parsedData = JSON.parse(aiText.replace(/```json/g, '').replace(/```/g, '').trim());
+                const newLabsArray = Array.isArray(parsedData) ? parsedData : [parsedData];
+                setLabsList(prev => {
+                  const isFirstEmpty = prev.length === 1 && !prev[0].na && !prev[0].hb && !prev[0].pcr;
+                  return isFirstEmpty ? newLabsArray : [...prev, ...newLabsArray];
+                });
+                setLabText(''); setLabFile(null); setLabInputMode(false); showToast("Labs extraídos");
+              }
+            } catch (err) { if(err.message !== "API Key requerida") showToast("Error procesando laboratorios.");
+            } finally { setIsLabParsing(false); }
+          };
+
+          const callGeminiAI = async () => {
+            setIsAiLoading(true);
+            const prompt = `Actúa como interno de Cirugía Digestiva. Redacta el párrafo "Evolución" clínicamente.
+            DATOS: Día: ${diasHosp}. Notas: "${evolucion}". Devuelve solo el párrafo.`;
+            try {
+              const result = await callAPI(prompt);
+              const aiText = result.candidates?.[0]?.content?.parts?.[0]?.text;
+              if(aiText) setEvolucion(aiText.trim());
+            } catch (err) { if(err.message !== "API Key requerida") showToast("Error de redacción.");
+            } finally { setIsAiLoading(false); }
+          };
+
+          const callEpicrisisAI = async () => {
+            setIsEpicrisisLoading(true);
+            const prompt = `Redacta la Historia Clínica / Epicrisis de Cirugía Digestiva en 2 o 3 párrafos basados en esta ficha:\n"""\n${generatedText.replace(epicrisis, '')}\n"""\nEstructura: Paciente de [edad] ingresa por [motivo]... Evoluciona [estado]... No uses título "Epicrisis" ni indicaciones.`;
+            try {
+              const result = await callAPI(prompt);
+              const aiText = result.candidates?.[0]?.content?.parts?.[0]?.text;
+              if(aiText) { setEpicrisis(aiText.trim()); showToast("Epicrisis generada!"); }
+            } catch (err) { if(err.message !== "API Key requerida") showToast("Error en Epicrisis.");
+            } finally { setIsEpicrisisLoading(false); }
+          };
+
+          const callPresentacionAI = async () => {
+            setIsPresentacionLoading(true);
+            const prompt = `Actúa como Interno de Cirugía Digestiva. Redacta el "Pase de Sala" (Presentación verbal) de este paciente para leerlo en la ronda médica matutina.
+            
+            FICHA CLÍNICA:
+            """\n${generatedText.replace(epicrisis, '')}\n"""
+            
+            ESTRUCTURA VERBAL (Directo y al grano):
+            1. Identificación: "Paciente [Nombre], [Edad] años, cursando su día [Día Hosp / PO si está operado] por [Diagnóstico/Cirugía]."
+            2. Noche y Síntomas: Resumen de cómo pasó la noche, tolerancia a la dieta y tránsito (gases/deposiciones).
+            3. Examen Físico: Menciona lo destacado (hemodinamia, hallazgos en abdomen, estado de la herida y débito exacto de drenajes).
+            4. Exámenes: Menciona SOLO los relevantes o alterados (ej: "destaca PCR a la baja en 12", "pruebas hepáticas ok").
+            5. Plan: "Como plan para hoy proponemos..."
+            
+            REGLAS: Escribe en tono médico formal pero fluido (para ser hablado). Debe ser breve (aprox 1 minuto hablado). NO incluyas saludos como "Hola doctores".`;
+            
+            try {
+              const result = await callAPI(prompt);
+              const aiText = result.candidates?.[0]?.content?.parts?.[0]?.text;
+              if(aiText) { 
+                setPresentacion(aiText.trim()); 
+                showToast("¡Discurso generado con éxito!"); 
+              }
+            } catch (err) { 
+              if(err.message !== "API Key requerida") showToast("Error al generar presentación.");
+            } finally { setIsPresentacionLoading(false); }
+          };
+
+          const handleInputChange = (setter) => (e) => {
+            const { name, value } = e.target;
+            setter(prev => ({ ...prev, [name]: value }));
+          };
+
+          return (
+            <div className="min-h-screen bg-slate-100 p-2 md:p-6 font-sans text-slate-800 relative">
+              {toastMessage && (
+                <div className="fixed top-4 right-4 z-50 bg-slate-900 text-white px-4 py-2 rounded-lg shadow-xl flex items-center gap-2">
+                  <i className="fas fa-check-circle text-emerald-400"></i><span className="text-sm font-bold">{toastMessage}</span>
+                </div>
+              )}
+
+              {/* MODAL CONFIGURACIÓN API */}
+              {showSettings && (
+                <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4">
+                  <div className="bg-white w-full max-w-md rounded-2xl shadow-2xl p-6">
+                    <div className="flex justify-between items-center mb-4">
+                      <h2 className="text-lg font-bold text-slate-800 flex items-center gap-2"><i className="fas fa-cog"></i> Configuración de IA</h2>
+                      <button onClick={() => setShowSettings(false)} className="text-slate-400 hover:bg-slate-100 p-1 rounded-lg"><i className="fas fa-times text-xl"></i></button>
+                    </div>
+                    <div className="bg-emerald-50 border border-emerald-200 p-3 rounded-xl mb-4">
+                      <p className="text-xs text-emerald-800 mb-2">Para usar las funciones de IA (Varita Mágica), necesitas una <b>API Key gratuita</b> de Gemini.</p>
+                      <a href="https://aistudio.google.com/app/apikey" target="_blank" rel="noreferrer" className="text-xs font-bold text-emerald-600 hover:underline">Obtener mi API Key aquí &rarr;</a>
+                    </div>
+                    <label className="text-xs font-bold text-slate-600 uppercase">Tu Gemini API Key</label>
+                    <input type="password" value={customApiKey} onChange={(e) => setCustomApiKey(e.target.value)} className="w-full mt-1 p-2 bg-slate-50 border border-slate-300 rounded-lg text-sm font-mono"/>
+                    <button onClick={() => saveApiKey(customApiKey)} className="w-full mt-4 bg-emerald-600 hover:bg-emerald-700 text-white font-bold py-2 rounded-lg transition-colors">Guardar y Conectar</button>
+                  </div>
+                </div>
+              )}
+
+              {/* MODAL DE HISTORIAL */}
+              {showHistoryModal && (
+                <div className="fixed inset-0 z-40 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4">
+                  <div className="bg-white w-full max-w-2xl rounded-2xl shadow-2xl flex flex-col max-h-[85vh]">
+                    <div className="flex justify-between items-center p-4 border-b border-slate-200">
+                      <h2 className="text-lg font-bold text-emerald-900 flex items-center gap-2"><i className="fas fa-archive"></i> Historial de Pacientes</h2>
+                      <button onClick={() => setShowHistoryModal(false)} className="p-1 hover:bg-slate-100 rounded-lg text-slate-500"><i className="fas fa-times text-xl"></i></button>
+                    </div>
+                    <div className="p-4 overflow-y-auto flex-1 space-y-3 bg-slate-50">
+                      {savedHistories.length === 0 ? (
+                        <div className="text-center py-10 text-slate-400"><i className="fas fa-folder-open text-4xl mb-3 opacity-20 block"></i><p>Aún no hay evoluciones guardadas.</p></div>
+                      ) : (
+                        savedHistories.map(h => (
+                          <div key={h.id} className="bg-white p-4 rounded-xl border border-slate-200 shadow-sm flex flex-col gap-2">
+                            <div className="flex justify-between items-start">
+                              <div>
+                                <h3 className="font-bold text-slate-800">{h.nombre || 'Sin nombre'} <span className="text-xs font-normal text-slate-500">| {h.rut}</span></h3>
+                                <p className="text-xs text-emerald-600 font-semibold">{h.fecha}</p>
+                                <p className="text-xs text-slate-500 mt-1 line-clamp-1">{h.diagnostico}</p>
+                              </div>
+                              <div className="flex gap-2 flex-wrap justify-end">
+                                <button onClick={() => loadRecord(h)} className="px-3 py-1.5 bg-blue-50 text-blue-700 hover:bg-blue-100 rounded-lg text-xs font-bold transition-colors flex items-center gap-1"><i className="fas fa-folder-open"></i> Abrir / Evolucionar</button>
+                                <button onClick={() => copyToClipboardText(h.contenido)} className="px-3 py-1.5 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 rounded-lg text-xs font-bold transition-colors"><i className="fas fa-clipboard"></i> Copiar</button>
+                                <button onClick={() => deleteRecord(h.id)} className="p-1.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600 rounded-lg transition-colors"><i className="fas fa-trash"></i></button>
+                              </div>
+                            </div>
+                          </div>
+                        ))
+                      )}
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              <div className="max-w-[1400px] mx-auto grid grid-cols-1 lg:grid-cols-12 gap-6">
+                
+                {/* FORMULARIO IZQUIERDO */}
+                <div className="lg:col-span-8 space-y-4 max-h-[90vh] overflow-y-auto pr-2 scrollbar-thin scrollbar-thumb-slate-300">
+                  <header className="flex flex-col sm:flex-row items-start sm:items-center justify-between mb-2 sticky top-0 bg-slate-100 z-10 pb-2 border-b border-slate-200 gap-3">
+                    <div className="flex items-center gap-3">
+                      <div className="bg-emerald-700 p-2 rounded-xl text-white shadow-lg">
+                        <i className="fas fa-notes-medical text-2xl px-1"></i>
+                      </div>
+                      <div>
+                        <h1 className="text-2xl font-bold text-slate-900 leading-none">Digestivo HFRZ</h1>
+                        <p className="text-slate-500 text-sm font-medium">Asistente Clínico Inteligente</p>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <button onClick={() => setShowSettings(true)} className="p-1.5 text-slate-500 hover:bg-slate-200 rounded-lg transition-colors" title="Configurar IA"><i className="fas fa-cog text-xl"></i></button>
+                      <button onClick={() => setShowHistoryModal(true)} className="bg-white border border-slate-300 text-slate-700 hover:bg-slate-50 px-3 py-1.5 rounded-lg text-xs font-bold flex items-center gap-2 shadow-sm transition-colors"><i className="fas fa-archive text-emerald-600"></i> Historial Local</button>
+                    </div>
+                  </header>
+
+                  <section className="bg-gradient-to-r from-emerald-50 to-teal-50 p-4 rounded-xl shadow-sm border border-emerald-200">
+                    <h2 className="text-xs font-bold text-emerald-600 uppercase flex items-center gap-2 mb-2"><i className="fas fa-magic text-base"></i> Pase de Turno IA (Digestivo)</h2>
+                    <div className="flex gap-2">
+                      <textarea value={rawInput} onChange={(e) => setRawInput(e.target.value)} placeholder="Ej: Pte. Colelap, hoy tolera vía oral, RHA+. Labs: Bili T 0.8, Lipasa 40..." className="flex-1 p-2 bg-white rounded-lg text-sm border border-emerald-100 min-h-[50px] resize-y focus:ring-2 focus:ring-emerald-300 outline-none"/>
+                      <button onClick={handleSmartParse} disabled={isParsing || !rawInput.trim()} className="bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-300 text-white font-bold py-2 px-3 rounded-lg flex flex-col items-center justify-center transition-all w-28 shrink-0">
+                        {isParsing ? <i className="fas fa-spinner fa-spin text-base mb-1"></i> : <i className="fas fa-bolt text-base mb-1"></i>}
+                        <span className="text-[10px] uppercase">Extraer</span>
+                      </button>
+                    </div>
+                  </section>
+
+                  <section className="bg-white p-4 rounded-xl shadow-sm border border-slate-200">
+                    <h2 className="text-xs font-bold text-slate-400 uppercase flex items-center gap-2 mb-3"><i className="fas fa-user text-sm"></i> 1. Identificación y Antecedentes</h2>
+                    <div className="grid grid-cols-2 lg:grid-cols-4 gap-2 mb-3">
+                      <input name="nombre" value={patient.nombre} placeholder="Nombre completo" className="col-span-2 p-1.5 bg-slate-50 rounded text-xs border" onChange={handleInputChange(setPatient)} />
+                      <input name="rut" value={patient.rut} placeholder="RUT" className="p-1.5 bg-slate-50 rounded text-xs border" onChange={handleInputChange(setPatient)} />
+                      <input name="edad" value={patient.edad} placeholder="Edad" className="p-1.5 bg-slate-50 rounded text-xs border" onChange={handleInputChange(setPatient)} />
+                      <input name="fn" value={patient.fn} placeholder="Fecha Nac." className="p-1.5 bg-slate-50 rounded text-xs border" onChange={handleInputChange(setPatient)} />
+                      <input name="ingreso" value={patient.ingreso} placeholder="F. Ingreso" className="p-1.5 bg-slate-50 rounded text-xs border" onChange={handleInputChange(setPatient)} />
+                      <input name="diagnostico" value={patient.diagnostico} placeholder="1. Diagnóstico Principal" className="col-span-2 p-1.5 bg-slate-50 rounded text-xs border font-bold" onChange={handleInputChange(setPatient)} />
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      <input name="am" value={antecedentes.am} placeholder="AM (Ej: DM2 IR, HTA)" className="p-1.5 bg-slate-50 rounded text-xs border" onChange={handleInputChange(setAntecedentes)} />
+                      <input name="farmacos" value={antecedentes.farmacos} placeholder="Fármacos" className="p-1.5 bg-slate-50 rounded text-xs border" onChange={handleInputChange(setAntecedentes)} />
+                      <input name="aqx" value={antecedentes.aqx} placeholder="AQX (Ej: Colecistectomía)" className="p-1.5 bg-slate-50 rounded text-xs border" onChange={handleInputChange(setAntecedentes)} />
+                      <input name="alergias" value={antecedentes.alergias} placeholder="Alergias" className="p-1.5 bg-slate-50 rounded text-xs border text-red-700" onChange={handleInputChange(setAntecedentes)} />
+                      <input name="habitos" value={antecedentes.habitos} placeholder="Hábitos" className="col-span-2 p-1.5 bg-slate-50 rounded text-xs border" onChange={handleInputChange(setAntecedentes)} />
+                    </div>
+                  </section>
+
+                  <section className="bg-white p-4 rounded-xl shadow-sm border border-emerald-200 relative">
+                    <h2 className="text-xs font-bold text-emerald-500 uppercase flex items-center gap-2 mb-3"><i className="fas fa-history text-sm"></i> 2. Evolución del Día</h2>
+                    <div className="flex gap-2 mb-2">
+                      <div className="w-1/4">
+                        <label className="text-[10px] font-bold text-slate-500">Día Hosp.</label>
+                        <input placeholder="Ej: 5to" className="w-full p-2 bg-slate-50 rounded text-xs border text-center font-bold" value={diasHosp} onChange={(e) => setDiasHosp(e.target.value)} />
+                      </div>
+                      <div className="w-3/4 flex items-end">
+                        <button onClick={callGeminiAI} disabled={isAiLoading} className="w-full bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold py-2 rounded-lg flex items-center justify-center gap-2 transition-all uppercase">
+                          {isAiLoading ? <i className="fas fa-spinner fa-spin text-sm"></i> : <i className="fas fa-pen text-sm"></i>} Redactar al estilo HFRZ
+                        </button>
+                      </div>
+                    </div>
+                    <textarea value={evolucion} placeholder="Notas sueltas..." className="w-full p-2 bg-slate-50 rounded text-sm border min-h-[60px]" onChange={(e) => setEvolucion(e.target.value)}/>
+                    <div className="flex flex-wrap gap-2 mt-2 bg-slate-50 p-2 rounded-lg border border-slate-200 items-center">
+                      <span className="text-[10px] font-bold text-slate-500">Alimentación:</span>
+                      
+                      <select className="w-auto p-1 bg-white rounded border text-[10px] font-bold" value={evoDiaria.alimentacionStatus} onChange={(e) => setEvoDiaria({...evoDiaria, alimentacionStatus: e.target.value})}>
+                         <option>Vía Oral</option><option>Régimen Cero</option><option>Sonda Enteral</option><option>NPT</option>
+                      </select>
+                      
+                      {(evoDiaria.alimentacionStatus === 'Vía Oral' || evoDiaria.alimentacionStatus === 'Sonda Enteral') && (
+                          <select className="w-auto p-1 bg-white rounded border text-[10px] font-bold text-emerald-700" value={evoDiaria.toleranciaOral} onChange={(e) => setEvoDiaria({...evoDiaria, toleranciaOral: e.target.value})}>
+                             <option>Buena</option><option>Regular (Náuseas)</option><option>Mala (Vómitos)</option>
+                          </select>
+                      )}
+                      
+                      <div className="flex gap-2 ml-auto flex-wrap">
+                        <label className="flex items-center gap-1 text-[10px] font-bold text-slate-600"><input type="checkbox" checked={evoDiaria.diuresis} onChange={(e) => setEvoDiaria({...evoDiaria, diuresis: e.target.checked})}/> Diuresis (+)</label>
+                        <label className="flex items-center gap-1 text-[10px] font-bold text-slate-600"><input type="checkbox" checked={evoDiaria.gases} onChange={(e) => setEvoDiaria({...evoDiaria, gases: e.target.checked})}/> Gases (+)</label>
+                        <label className="flex items-center gap-1 text-[10px] font-bold text-slate-600"><input type="checkbox" checked={evoDiaria.deposiciones} onChange={(e) => setEvoDiaria({...evoDiaria, deposiciones: e.target.checked})}/> Deposiciones (+)</label>
+                      </div>
+                    </div>
+                  </section>
+
+                  <section className="bg-white p-4 rounded-xl shadow-sm border border-slate-200">
+                    <div className="flex justify-between items-center mb-3">
+                      <h2 className="text-xs font-bold text-slate-400 uppercase flex items-center gap-2"><i className="fas fa-vial text-sm"></i> 4. Lab e Imágenes</h2>
+                      <div className="flex gap-2">
+                        <button onClick={() => setLabsList(prev => [...prev, { ...defaultLab, fecha: '' }])} className="text-[10px] px-2 py-1 rounded font-bold bg-slate-100 text-slate-600 hover:bg-slate-200 transition-colors shadow-sm">
+                          <i className="fas fa-plus"></i> Añadir Día
+                        </button>
+                        <button onClick={() => setLabInputMode(!labInputMode)} className={`text-[10px] px-2 py-1 rounded font-bold flex items-center gap-1 transition-colors shadow-sm ${labInputMode ? 'bg-slate-200 text-slate-600' : 'bg-emerald-50 text-emerald-600 hover:bg-emerald-100'}`}>
+                          <i className="fas fa-camera"></i> Escanear Labs
+                        </button>
+                      </div>
+                    </div>
+
+                    {labInputMode && (
+                      <div className="mb-4 p-3 bg-emerald-50/50 border border-emerald-100 rounded-lg">
+                         <label className="text-[10px] font-bold text-emerald-700 block mb-1">Subir Foto del Monitor o Pegar Texto</label>
+                         <input type="file" accept="image/*" capture="environment" onChange={(e) => setLabFile(e.target.files[0])} className="text-[10px] mb-2 block w-full text-slate-500 file:mr-4 file:py-1 file:px-3 file:rounded-full file:border-0 file:text-[10px] file:font-bold file:bg-emerald-100 file:text-emerald-700 hover:file:bg-emerald-200 cursor-pointer"/>
+                         <textarea value={labText} onChange={e => setLabText(e.target.value)} placeholder="Pega el texto aquí..." className="w-full p-2 text-xs rounded border border-emerald-200 mb-2 min-h-[40px] focus:ring-1 focus:ring-emerald-300 outline-none"></textarea>
+                         <button onClick={handleLabExtraction} disabled={isLabParsing || (!labText.trim() && !labFile)} className="w-full bg-emerald-600 text-white text-[10px] font-bold px-3 py-2 rounded-lg flex items-center justify-center gap-2 disabled:bg-slate-300 transition-colors shadow-sm">
+                           {isLabParsing ? <i className="fas fa-spinner fa-spin"></i> : <i className="fas fa-magic"></i>} Extraer a Casillas
+                         </button>
+                      </div>
+                    )}
+
+                    {labsList.map((lab, index) => (
+                      <div key={index} className="mb-3 p-2 bg-slate-50 border border-slate-200 rounded-lg relative">
+                        {labsList.length > 1 && (
+                          <button onClick={() => setLabsList(prev => prev.filter((_, i) => i !== index))} className="absolute top-1 right-1 text-slate-400 hover:text-rose-500 transition-colors" title="Eliminar este día">
+                            <i className="fas fa-times-circle"></i>
+                          </button>
+                        )}
+                        <div className="flex gap-1 mb-1 overflow-x-auto pb-1 scrollbar-thin pr-4">
+                          <input value={lab.fecha} placeholder="Fecha" className="w-20 p-1 text-[10px] font-bold text-emerald-700 border rounded" onChange={(e) => { const val = e.target.value; setLabsList(prev => { const n = [...prev]; n[index].fecha = val; return n; }); }} />
+                          {['na', 'k', 'cl', 'crea', 'bun', 'pcr', 'hb', 'ht', 'plaq', 'leuc'].map(key => (
+                            <div key={key} className="w-10 shrink-0">
+                              <label className="block text-[8px] font-bold text-slate-500 uppercase text-center">{key}</label>
+                              <input value={lab[key]} className="w-full p-1 bg-white rounded border text-[10px] text-center" onChange={(e) => { const val = e.target.value; setLabsList(prev => { const n = [...prev]; n[index][key] = val; return n; }); }} />
+                            </div>
+                          ))}
+                          {['tpSeg', 'inr', 'ttpa'].map(key => (
+                            <div key={key} className="w-10 shrink-0">
+                              <label className="block text-[8px] font-bold text-slate-500 uppercase text-center text-red-500">{key.replace('Seg','')}</label>
+                              <input value={lab[key]} className="w-full p-1 bg-red-50 text-red-700 font-bold rounded border border-red-200 text-[10px] text-center" onChange={(e) => { const val = e.target.value; setLabsList(prev => { const n = [...prev]; n[index][key] = val; return n; }); }} />
+                            </div>
+                          ))}
+                        </div>
+                        
+                        {/* SEGUNDA FILA DE LABS: HEPÁTICOS Y PANCREÁTICOS */}
+                        <div className="flex gap-1 overflow-x-auto pb-1 scrollbar-thin">
+                          <div className="w-20 p-1 text-[10px] font-bold text-slate-400 flex items-center justify-end">Hepat/Panc:</div>
+                          {['bili', 'fa', 'ggt', 'got', 'gpt', 'lipasa'].map(key => (
+                            <div key={key} className="w-12 shrink-0">
+                              <label className="block text-[8px] font-bold text-amber-600 uppercase text-center">{key}</label>
+                              <input value={lab[key]} className="w-full p-1 bg-amber-50 rounded border border-amber-200 text-[10px] text-center font-semibold text-amber-900" onChange={(e) => { const val = e.target.value; setLabsList(prev => { const n = [...prev]; n[index][key] = val; return n; }); }} />
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    ))}
+
+                    <div className="mt-3 space-y-3">
+                      <div>
+                          <label className="text-[10px] font-bold text-slate-500 block mb-1">Cultivos / Biopsias:</label>
+                          <input value={cultivo} placeholder="Ej: Hemocultivo periférico..." className="w-full p-1.5 bg-slate-50 rounded text-[11px] border" onChange={(e) => setCultivo(e.target.value)} />
+                      </div>
+                      <div>
+                        <div className="flex justify-between items-center mb-1">
+                          <label className="text-[10px] font-bold text-slate-500 block">Imágenes (TAC, Eco...):</label>
+                          <button onClick={() => setImagenesList(prev => [...prev, { fecha: '', descripcion: '' }])} className="text-[9px] px-2 py-0.5 rounded font-bold bg-slate-100 text-slate-600 hover:bg-slate-200 transition-colors shadow-sm">
+                            <i className="fas fa-plus"></i> Añadir Imagen
+                          </button>
+                        </div>
+                        {imagenesList.map((img, index) => (
+                          <div key={index} className="flex gap-1 mb-1 relative items-center">
+                             <input value={img.fecha} placeholder="Fecha" className="w-20 p-1.5 bg-white rounded text-[11px] border border-slate-200" onChange={(e) => { const val = e.target.value; setImagenesList(prev => { const n = [...prev]; n[index].fecha = val; return n; }); }} />
+                             <input value={img.descripcion} placeholder="Descripción de la imagen..." className="flex-1 p-1.5 bg-white rounded text-[11px] border border-slate-200" onChange={(e) => { const val = e.target.value; setImagenesList(prev => { const n = [...prev]; n[index].descripcion = val; return n; }); }} />
+                             {imagenesList.length > 1 && (
+                               <button onClick={() => setImagenesList(prev => prev.filter((_, i) => i !== index))} className="p-1.5 text-slate-400 hover:text-rose-500 transition-colors">
+                                 <i className="fas fa-times"></i>
+                               </button>
+                             )}
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  </section>
+
+                  <section className="bg-white p-4 rounded-xl shadow-sm border border-slate-200">
+                     <h2 className="text-xs font-bold text-slate-400 uppercase flex items-center gap-2 mb-3"><i className="fas fa-pills text-sm"></i> 5. Plan, Indicaciones y Epicrisis</h2>
+                     
+                     <div className="mb-3">
+                       <label className="text-[10px] font-bold text-slate-500 block mb-1">Plan Rápido Digestivo:</label>
+                       <div className="flex flex-wrap gap-1 mb-2">
+                         {PREDEFINED_PLANS.map(p => (
+                           <button key={p} onClick={() => togglePlan(p)} className={`px-2 py-1 text-[9px] font-bold rounded border ${selectedPlans.includes(p) ? 'bg-emerald-100 border-emerald-300 text-emerald-700' : 'bg-slate-50 hover:bg-slate-100'}`}>
+                             {p}
+                           </button>
+                         ))}
+                       </div>
+                       <textarea value={customPlan} placeholder="Plan adicional..." className="w-full p-1.5 bg-slate-50 rounded text-xs border min-h-[40px]" onChange={(e) => setCustomPlan(e.target.value)} />
+                     </div>
+                     
+                     <div className="mb-1 overflow-x-auto whitespace-nowrap pb-1">
+                       <label className="text-[10px] font-bold text-slate-500 flex items-center gap-1 mb-1"><i className="fas fa-bolt text-xs text-amber-500"></i> Indicaciones Digestivo:</label>
+                       <div className="flex gap-1 mb-1">
+                         <button onClick={() => appendIndicacion('Régimen Cero\nReposo relativo')} className="px-2 py-0.5 bg-blue-50 text-blue-700 border border-blue-200 rounded text-[9px] font-bold">Rég. Cero</button>
+                         <button onClick={() => appendIndicacion('Régimen Líquido a tolerancia\nReposo relativo')} className="px-2 py-0.5 bg-sky-50 text-sky-700 border border-sky-200 rounded text-[9px] font-bold">Rég. Líquido</button>
+                         <button onClick={() => appendIndicacion('Régimen Papilla\nReposo relativo')} className="px-2 py-0.5 bg-teal-50 text-teal-700 border border-teal-200 rounded text-[9px] font-bold">Rég. Papilla</button>
+                         <button onClick={() => appendIndicacion('Régimen Liviano\nReposo relativo')} className="px-2 py-0.5 bg-emerald-50 text-emerald-700 border border-emerald-200 rounded text-[9px] font-bold">Rég. Liviano</button>
+                         <button onClick={() => appendIndicacion('Paracetamol 1g c/8h EV\nKetorolaco 30 mg c/8h EV SOS\nMetamizol 1g c/8h EV')} className="px-2 py-0.5 bg-rose-50 text-rose-700 border border-rose-200 rounded text-[9px] font-bold">Analgesia EV</button>
+                         <button onClick={() => appendIndicacion('Ondansetrón 4mg EV SOS Náuseas/Vómitos\nMetoclopramida 10mg EV c/8h')} className="px-2 py-0.5 bg-amber-50 text-amber-700 border border-amber-200 rounded text-[9px] font-bold">Antieméticos</button>
+                         <button onClick={() => appendIndicacion('Ceftriaxona 2g EV c/24h')} className="px-2 py-0.5 bg-purple-50 text-purple-700 border border-purple-200 rounded text-[9px] font-bold">Ceftriaxona</button>
+                         <button onClick={() => appendIndicacion('Metronidazol 500mg EV c/8h')} className="px-2 py-0.5 bg-fuchsia-50 text-fuchsia-700 border border-fuchsia-200 rounded text-[9px] font-bold">Metronidazol</button>
+                         <button onClick={() => appendIndicacion('Ampicilina/sulbactam 3gr c/6 hrs')} className="px-2 py-0.5 bg-indigo-50 text-indigo-700 border border-indigo-200 rounded text-[9px] font-bold">Ampi/Sulb</button>
+                         <button onClick={() => appendIndicacion('Clindamicina 300mg c/8h EV')} className="px-2 py-0.5 bg-cyan-50 text-cyan-700 border border-cyan-200 rounded text-[9px] font-bold">Clindamicina</button>
+                       </div>
+                     </div>
+                     <textarea value={indicaciones} placeholder="Indicaciones médicas..." className="w-full p-2 mb-3 bg-slate-50 rounded text-[11px] border min-h-[100px] font-mono leading-tight" onChange={(e) => setIndicaciones(e.target.value)} />
+
+                     <div className="flex justify-between items-center mb-1">
+                       <label className="text-[10px] font-bold text-slate-500 block">Epicrisis / Historia Clínica:</label>
+                       <button onClick={callEpicrisisAI} disabled={isEpicrisisLoading} className="bg-emerald-100 hover:bg-emerald-200 text-emerald-700 text-[9px] font-bold py-1 px-2 rounded flex items-center gap-1 transition-all shadow-sm">
+                         {isEpicrisisLoading ? <i className="fas fa-spinner fa-spin"></i> : <i className="fas fa-magic"></i>} Generar Epicrisis
+                       </button>
+                     </div>
+                     <textarea value={epicrisis} placeholder="Resumen del caso para epicrisis..." className="w-full p-2 bg-slate-50 rounded text-[11px] border min-h-[100px] leading-relaxed" onChange={(e) => setEpicrisis(e.target.value)} />
+                  </section>
+
+                  {/* 6. PRESENTACIÓN PARA PASE DE SALA */}
+                  <section className="bg-gradient-to-r from-teal-50 to-emerald-50 p-4 rounded-xl shadow-sm border border-teal-200">
+                     <div className="flex justify-between items-center mb-2">
+                       <h2 className="text-xs font-bold text-teal-800 uppercase flex items-center gap-2">
+                         <i className="fas fa-bullhorn text-sm"></i> 6. Presentación (Ronda Médica)
+                       </h2>
+                       <button onClick={callPresentacionAI} disabled={isPresentacionLoading} className="bg-teal-600 hover:bg-teal-700 text-white text-[10px] font-bold py-1.5 px-3 rounded-lg flex items-center gap-1 transition-all shadow-sm">
+                         {isPresentacionLoading ? <i className="fas fa-spinner fa-spin"></i> : <i className="fas fa-magic"></i>} Crear Discurso
+                       </button>
+                     </div>
+                     <p className="text-[9px] text-teal-600 mb-2 font-semibold">
+                       Resumen verbal estructurado para leer desde el celular durante el pase de sala. (Este texto NO se agrega al documento oficial).
+                     </p>
+                     <textarea 
+                        value={presentacion} 
+                        placeholder="Presiona 'Crear Discurso' para que la IA arme tu presentación hablada basada en toda la información de las casillas..." 
+                        className="w-full p-3 bg-white rounded-lg text-xs border border-teal-100 min-h-[140px] leading-relaxed shadow-inner text-slate-700" 
+                        onChange={(e) => setPresentacion(e.target.value)} 
+                     />
+                  </section>
+                </div>
+
+                {/* COLUMNA DERECHA: OUTPUT Y FIRMA */}
+                <div className="lg:col-span-4 space-y-4 flex flex-col h-[90vh]">
+                  
+                  <div className="bg-white p-3 rounded-xl border border-slate-200 shadow-sm shrink-0">
+                     <label className="text-[10px] font-bold text-slate-500 uppercase block mb-2">Firmar Como:</label>
+                     <div className="flex flex-wrap gap-1">
+                       {FIRMAS_DISPONIBLES.map(nombre => (
+                         <button key={nombre} onClick={() => toggleFirma(nombre)} className={`px-1.5 py-0.5 text-[9px] font-bold rounded border ${firmas.includes(nombre) ? 'bg-emerald-100 border-emerald-300 text-emerald-700' : 'bg-slate-50 text-slate-500'}`}>
+                           {nombre}
+                         </button>
+                       ))}
+                     </div>
+                  </div>
+
+                  {/* NUEVO: PANEL DE ALERTAS / RECORDATORIOS */}
+                  <div className={`p-3 rounded-xl border shadow-sm shrink-0 ${warnings.length > 0 ? 'bg-orange-50 border-orange-200' : 'bg-emerald-50 border-emerald-200'}`}>
+                    <label className={`text-[10px] font-bold uppercase block mb-1 flex items-center gap-1 ${warnings.length > 0 ? 'text-orange-700' : 'text-emerald-700'}`}>
+                      {warnings.length > 0 ? <i className="fas fa-exclamation-triangle"></i> : <i className="fas fa-check-circle"></i>}
+                      {warnings.length > 0 ? 'Recordatorios (Datos Faltantes)' : 'Ficha Completa'}
+                    </label>
+                    {warnings.length > 0 ? (
+                      <ul className="list-disc pl-4 space-y-0.5">
+                        {warnings.map((warn, i) => (
+                          <li key={i} className="text-[10px] text-orange-800 leading-tight">{warn}</li>
+                        ))}
+                      </ul>
+                    ) : (
+                      <p className="text-[10px] text-emerald-800 leading-tight">Todos los campos críticos están completos. ¡Lista para guardar!</p>
+                    )}
+                  </div>
+
+                  <div className="bg-[#1e1e1e] rounded-xl shadow-xl flex-1 flex flex-col overflow-hidden border border-slate-800">
+                    <div className="bg-[#2d2d2d] px-3 py-2 flex justify-between items-center border-b border-black">
+                      <span className="text-xs font-bold text-slate-300 flex items-center gap-1"><i className="fas fa-file-alt text-sm"></i> Documento Final</span>
+                      <div className="flex gap-2">
+                        <button onClick={downloadTxt} className="text-emerald-400 hover:text-white transition-colors flex items-center gap-1 text-[10px] font-bold bg-[#1e1e1e] px-2 py-1 rounded border border-slate-700" title="Descargar TXT"><i className="fas fa-download text-xs"></i> TXT</button>
+                        <button onClick={saveRecord} className="text-teal-400 hover:text-white transition-colors flex items-center gap-1 text-[10px] font-bold bg-[#1e1e1e] px-2 py-1 rounded border border-slate-700" title="Guardar"><i className="fas fa-save text-xs"></i> GUARDAR</button>
+                        <button onClick={() => copyToClipboardText(generatedText)} className="text-blue-400 hover:text-white transition-colors flex items-center gap-1 text-[10px] font-bold bg-[#1e1e1e] px-2 py-1 rounded border border-slate-700"><i className="fas fa-clipboard text-xs"></i> COPIAR</button>
+                      </div>
+                    </div>
+                    <div className="p-3 overflow-y-auto max-h-full scrollbar-thin scrollbar-thumb-slate-600">
+                      <pre className="text-[10px] font-mono whitespace-pre-wrap text-slate-300 leading-relaxed">{generatedText}</pre>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          );
+        };
+
+        const renderApp = () => {
+          const root = ReactDOM.createRoot(document.getElementById('root'));
+          root.render(<DigestivoAssistant />);
+        };
+        renderApp();
+    </script>
+</body>
+</html>
